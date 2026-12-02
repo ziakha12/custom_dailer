@@ -1,0 +1,36 @@
+import Flash from "@/components/Flash";
+import { Table, Title, button, ghost, input } from "@/components/ui";
+import { requireRole } from "@/lib/auth";
+import { numbers as numbersDb, users } from "@/lib/db";
+import type { SP } from "@/lib/filters";
+import { assignNumber, syncNumbers } from "../actions";
+
+export default async function Numbers({ searchParams }: { searchParams: Promise<SP> }) {
+  await requireRole("admin");
+  const numbers = (await numbersDb().find().sort({ number: 1 }).toArray()).map((n) => ({
+    id: String(n._id), number: n.number, status: n.status, agentId: n.agentId ? String(n.agentId) : "",
+  }));
+  const agents = (await users().find({ role: "agent", active: true }).sort({ name: 1 }).toArray()).map((a) => ({ id: String(a._id), name: a.name }));
+  return (
+    <>
+      <Title note="Assigning a number moves its voice and messaging settings to this dialer.">Telnyx Numbers</Title>
+      <Flash sp={await searchParams} />
+      <form action={syncNumbers} className="mb-4"><button className={button}>Sync numbers from Telnyx</button></form>
+      <Table
+        head={["Number", "Telnyx status", "Assign to agent"]}
+        empty="No numbers yet. Click sync."
+        rows={numbers.map((n) => [
+          n.number, n.status,
+          <form key="f" action={assignNumber} className="flex gap-2">
+            <input type="hidden" name="id" value={n.id} />
+            <select name="agent" defaultValue={n.agentId} key={n.agentId || "none"} className={input}>
+              <option value="">— Unassigned —</option>
+              {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            <button className={ghost}>Save</button>
+          </form>,
+        ])}
+      />
+    </>
+  );
+}
