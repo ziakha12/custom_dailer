@@ -97,6 +97,20 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
     }
   }
 
+    // go online automatically when the agent opens the app
+    const started = useRef(false);
+    useEffect(() => {
+      if (started.current) return;
+      started.current = true;
+      connect();
+      // browsers keep sound muted until the first tap or click, so unlock it then
+      const unlock = () => audio.current?.resume().catch(() => {});
+      window.addEventListener("pointerdown", unlock, { once: true });
+      return () => window.removeEventListener("pointerdown", unlock);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+
   useEffect(() => {
     if (status !== "online") return;
     const t = setInterval(() => heartbeat("online"), 30_000);
@@ -205,9 +219,11 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
           <span className={`h-2.5 w-2.5 rounded-full ${status === "online" ? "bg-green-500" : status === "connecting" ? "bg-amber-400" : "bg-slate-300"}`} />
           {status}
         </span>
-        {status === "offline"
+
+        {status === "offline" && <button onClick={connect} className={button}>Reconnect</button>}
+        {/* {status === "offline"
           ? <button onClick={connect} className={button}>Go online</button>
-          : <button onClick={disconnect} disabled={!!state} className={ghost}>Offline</button>}
+          : <button onClick={disconnect} disabled={!!state} className={ghost}>Offline</button>} */}
       </div>
       {error && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-700">{error}</p>}
 
