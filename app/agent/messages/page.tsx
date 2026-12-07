@@ -32,6 +32,20 @@ export default function Messages() {
     return [...map].sort((a, b) => b[1].at(-1)!.createdAt.localeCompare(a[1].at(-1)!.createdAt));
   }, [data.messages]);
 
+  // "Message" button in the recent calls list opens this page with ?to=<number>
+  const [wanted, setWanted] = useState("");
+  useEffect(() => {
+    const to = new URLSearchParams(window.location.search).get("to");
+    if (to) setWanted(to);
+  }, []);
+  useEffect(() => {
+    if (!wanted || !data.numbers.length) return;
+    const hit = threads.find(([k]) => k.split("|")[1] === wanted);
+    if (hit) setActive(hit[0]); else setNewTo(wanted);
+    setWanted("");
+    window.history.replaceState(null, "", "/agent/messages");
+  }, [wanted, data.numbers, threads]);
+
   const [mine, other] = active ? active.split("|") : [from || data.numbers[0] || "", newTo];
   const thread = threads.find(([k]) => k === active)?.[1] ?? [];
 
@@ -57,15 +71,15 @@ export default function Messages() {
         <div className={`${card} flex max-h-[70vh] flex-col gap-1 overflow-y-auto p-2`}>
           <button className={button} onClick={() => setActive("")}>+ New message</button>
           {threads.map(([k, list]) => (
-            <button key={k} onClick={() => setActive(k)} className={`rounded-lg p-2 text-left ${active === k ? "bg-indigo-50" : "hover:bg-slate-100"}`}>
+            <button key={k} onClick={() => setActive(k)} className={`rounded-lg p-2 text-left ${active === k ? "bg-accent-soft" : "hover:bg-surface-2"}`}>
               <p className="text-sm font-medium">{k.split("|")[1]}</p>
-              <p className="truncate text-xs text-slate-500">{list.at(-1)!.body || "[media]"}</p>
-              <p className="text-[10px] text-slate-400">via {k.split("|")[0]}</p>
+              <p className="truncate text-xs text-muted">{list.at(-1)!.body || "[media]"}</p>
+              <p className="text-[10px] text-faint">via {k.split("|")[0]}</p>
             </button>
           ))}
         </div>
         <div className={`${card} flex max-h-[70vh] min-h-96 flex-col gap-3`}>
-          {active ? <p className="border-b pb-2 font-medium">{other} <span className="text-xs text-slate-400">via {mine}</span></p> : (
+          {active ? <p className="border-b pb-2 font-medium">{other} <span className="text-xs text-faint">via {mine}</span></p> : (
             <div className="flex flex-wrap gap-2">
               <select value={mine} onChange={(e) => setFrom(e.target.value)} className={input}>
                 {data.numbers.map((n) => <option key={n}>{n}</option>)}
@@ -76,7 +90,7 @@ export default function Messages() {
           <div className="flex flex-1 flex-col-reverse overflow-y-auto">
             <div className="flex flex-col gap-2">
               {thread.map((m) => (
-                <div key={m._id} className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${m.direction === "outbound" ? "self-end bg-indigo-600 text-white" : "self-start bg-slate-100"}`}>
+                <div key={m._id} className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${m.direction === "outbound" ? "self-end bg-accent text-white" : "self-start bg-surface-2"}`}>
                   <p className="whitespace-pre-wrap break-words">{m.body || "[media]"}</p>
                   <p className="mt-1 text-[10px] opacity-60">{new Date(m.createdAt).toLocaleString()} · {m.status.replaceAll("_", " ")}</p>
                   {m.error && <p className="text-[10px]">{m.error}</p>}
@@ -84,7 +98,7 @@ export default function Messages() {
               ))}
             </div>
           </div>
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && <p className="text-sm text-bad-fg">{error}</p>}
           <form onSubmit={send} className="flex gap-2">
             <input value={text} onChange={(e) => setText(e.target.value)} maxLength={1600} placeholder="Type a message" className={`${input} flex-1`} />
             <button disabled={sending || !text.trim() || !other || !mine || !data.numbers.includes(mine)} className={button}>Send</button>

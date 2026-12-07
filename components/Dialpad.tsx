@@ -60,10 +60,10 @@ export default function Dialpad({ onKey, onPlus }: { onKey: (k: string) => void;
           type="button"
           aria-label={key}
           {...press(() => { feedback(key); onKey(key); }, key === "0" && onPlus ? () => { feedback(key); onPlus(); } : undefined)}
-          className={`${touch} flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full bg-slate-100 transition duration-100 hover:bg-slate-200 active:scale-90 active:bg-slate-300`}
+          className={`${touch} flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full bg-surface-2 transition duration-100 hover:bg-line active:scale-90 active:bg-line`}
         >
           <span className="text-[28px] font-normal leading-none">{key}</span>
-          <span className="mt-1 h-3 text-[10px] font-semibold leading-3 tracking-[0.15em] text-slate-500">{letters}</span>
+          <span className="mt-1 h-3 text-[10px] font-semibold leading-3 tracking-[0.15em] text-muted">{letters}</span>
         </button>
       ))}
     </div>

@@ -22,6 +22,7 @@ export type MessageDoc = {
   toNumber: string; body: string; media: unknown[]; status: string; error: string | null; createdAt: Date;
 };
 export type ActivityDoc = { _id: ObjectId; userId: ObjectId | null; action: string; detail: string; createdAt: Date };
+export type PushSubDoc = { _id: ObjectId; userId: ObjectId; endpoint: string; keys: { p256dh: string; auth: string }; createdAt: Date; updatedAt: Date };
 export type EventDoc = { _id: string; eventType: string; payload: unknown; processed: boolean; error: string | null; receivedAt: Date };
 
 const g = globalThis as unknown as { mongo?: MongoClient };
@@ -39,6 +40,7 @@ export const calls = () => database().collection<CallDoc>("calls");
 export const recordings = () => database().collection<RecordingDoc>("recordings");
 export const messages = () => database().collection<MessageDoc>("messages");
 export const activity = () => database().collection<ActivityDoc>("activity");
+export const pushSubscriptions = () => database().collection<PushSubDoc>("pushSubscriptions");
 export const webhookEvents = () => database().collection<EventDoc>("webhookEvents");
 /** MP3 files (GridFS: audio.files + audio.chunks) */
 export const audioBucket = () => new GridFSBucket(database(), { bucketName: "audio" });

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { calls, messages, numbers, recordings, users, type CallDoc } from "./db";
+import { isOnline } from "./presence";
+import { notifyAgent } from "./push";
 import { callAction, env, hangup, telnyx } from "./telnyx";
 import { saveRecordingAudio } from "./recordings";
 
@@ -89,7 +91,7 @@ async function inboundNew(p: any) {
   const number = await numbers().findOne({ number: String(p.to) });
   if (!number) return; // not one of our numbers
   const agent = number.agentId ? await users().findOne({ _id: number.agentId, active: true }) : null;
-  const online = agent?.presence === "online" && !!agent.lastSeenAt && Date.now() - agent.lastSeenAt.getTime() < 90_000;
+  const online = isOnline(agent);
   const fresh: Omit<CallDoc, "inboundLegId"> = {
     _id: randomUUID(), agentId: agent?._id ?? null, direction: "inbound", fromNumber: String(p.from), toNumber: String(p.to),
     agentLegId: null, peerLegId: p.call_control_id, callSessionId: p.call_session_id ?? null, status: "ringing",
@@ -101,9 +103,12 @@ async function inboundNew(p: any) {
   ))!;
   if (!agent?.sipUsername || !online) {
     await calls().updateOne({ _id: call._id }, { $set: { status: "missed", hangupCause: agent ? "agent_offline" : "number_unassigned", endedAt: new Date() } });
+    await notifyAgent(agent?._id, { title: "Missed call", body: String(p.from), tag: "call" }, 86400);
     return callAction(p.call_control_id, "reject", { cause: "USER_BUSY" });
   }
   if (call.endedAt) return;
+  // alert the agent's device too, in case the dialer tab is in the background or closed
+  void notifyAgent(agent._id, { title: "Incoming call", body: String(p.from), tag: "call", requireInteraction: true }, 30);
   await ringAgent(call, agent.sipUsername);
 }
 
@@ -212,7 +217,7 @@ async function onHangup(p: any, at: string) {
     : ["timeout", "no_answer"].includes(cause) ? "no_answer"
     : cause === "originator_cancel" || leg === "agent" ? "cancelled"
     : "failed";
-  await calls().updateOne({ _id: call._id, endedAt: null }, [{
+  const ended = await calls().updateOne({ _id: call._id, endedAt: null }, [{
     $set: {
       endedAt: time,
       // the SIP code helps explain calls that never connected
@@ -222,6 +227,9 @@ async function onHangup(p: any, at: string) {
     },
   }]);
   const row = await calls().findOne({ _id: call._id });
+  // the ringing alert is replaced by a missed-call alert
+  if (ended.modifiedCount && row?.direction === "inbound" && row.status === "missed")
+    await notifyAgent(row.agentId, { title: "Missed call", body: row.fromNumber, tag: "call" }, 86400);
   const other = leg === "agent" ? row?.peerLegId : row?.agentLegId;
   if (!other) return;
   // the agent declined or did not answer: the inbound caller was never answered
@@ -230,6 +238,9 @@ async function onHangup(p: any, at: string) {
 }
 
 async function onRecording(p: any, later: (job: () => Promise<void>) => void) {
+  // this app always records in MP3. A WAV-only recording is an extra one made by a Telnyx portal setting.
+  const mp3 = p.recording_urls?.mp3 ?? p.public_recording_urls?.mp3;
+  if (!mp3 && (p.recording_urls?.wav || p.format === "wav")) return;
   const found = await findCall(p);
   if (!found) throw new Error("No matching call for this recording");
   const { call } = found;
@@ -257,7 +268,7 @@ async function onMessage(type: string, p: any) {
     for (const to of p.to ?? []) {
       const n = await numbers().findOne({ number: String(to.phone_number) });
       if (!n) continue;
-      await messages().updateOne(
+      const saved = await messages().updateOne(
         { telnyxId: String(p.id) },
         {
           $setOnInsert: {
@@ -267,6 +278,8 @@ async function onMessage(type: string, p: any) {
         },
         { upsert: true },
       );
+      if (saved.upsertedCount && n.agentId)
+        await notifyAgent(n.agentId, { title: `Message from ${p.from.phone_number}`, body: String(p.text || "Media message").slice(0, 120), tag: `msg-${p.from.phone_number}` }, 86400);
     }
     return;
   }

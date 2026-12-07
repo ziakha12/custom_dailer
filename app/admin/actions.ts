@@ -117,6 +117,10 @@ export async function assignNumber(form: FormData) {
     try {
       // route incoming calls to our webhook
       await telnyx(`/phone_numbers/${num.telnyxId}`, "PATCH", { connection_id: env("TELNYX_VOICE_APP_ID") });
+      // this app records the bridged call itself; the number recorder would add a second file
+      await telnyx(`/phone_numbers/${num.telnyxId}/voice`, "PATCH", {
+        call_recording: { inbound_call_recording_enabled: false },
+      }).catch((e) => { warning = ` But turning off the extra number recording failed: ${e.message}`; });
     } catch (e: any) { fail(path, e.message); }
     try {
       await telnyx(`/messaging_phone_numbers/${encodeURIComponent(num.number)}`, "PATCH", { messaging_profile_id: env("TELNYX_MESSAGING_PROFILE_ID") });

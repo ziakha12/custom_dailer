@@ -31,7 +31,7 @@ export default async function Logs({ searchParams }: { searchParams: Promise<SP>
         rows={calls.map((c) => [
           fmtDate(c.startedAt), fmtTime(c.startedAt), names.get(String(c.agentId)) ?? "—", c.direction, c.fromNumber, c.toNumber,
           <Badge key="s" value={c.status} />, fmtDuration(c.durationSeconds), c.hangupCause ?? "",
-          withAudio.has(c._id) ? <Link key="r" className="text-indigo-600 underline" href={`/admin/recordings?call=${c._id}`}>Listen</Link> : "—",
+          withAudio.has(c._id) ? <Link key="r" className="text-accent-text underline" href={`/admin/recordings?call=${c._id}`}>Listen</Link> : "—",
         ])}
       />
       <Pager f={f} total={sum.n} size={SIZE} />

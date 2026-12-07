@@ -1,5 +1,7 @@
 /** Read-only checks of the real Telnyx settings and of what has reached this app */
 import { calls, numbers, recordings, users, webhookEvents } from "./db";
+import { isOnline } from "./presence";
+import { pushEnabled } from "./push";
 import { telnyx, webhookUrl } from "./telnyx";
 
 export type Check = { name: string; level: "ok" | "warn" | "fail"; detail: string };
@@ -29,6 +31,9 @@ export async function settingsChecks() {
   const missing = ENV.filter((n) => !process.env[n]);
   add(list, ".env values", !missing.length, "All Telnyx values are filled in", `Missing: ${missing.join(", ")}`);
   if (missing.length) return list;
+
+  add(list, "Notifications (VAPID keys)", pushEnabled(), "Configured",
+    "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are missing in .env, so agents get no alerts outside the dialer tab. Create them with: npx web-push generate-vapid-keys", "warn");
 
   const expected = webhookUrl();
   add(list, "APP_URL format", /^https:\/\/[^/]+$/.test(process.env.APP_URL!), process.env.APP_URL!,
@@ -85,7 +90,7 @@ export async function recentData() {
   return {
     events, eventCount, recs, lastCalls,
     agents: agents.map((a) => ({
-      name: a.name, online: a.presence === "online" && !!a.lastSeenAt && Date.now() - a.lastSeenAt.getTime() < 90_000,
+      name: a.name, online: isOnline(a),
     })),
   };
 }

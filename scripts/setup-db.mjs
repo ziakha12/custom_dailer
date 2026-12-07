@@ -21,11 +21,13 @@ await db.collection("calls").createIndex({ callSessionId: 1 });
 await db.collection("calls").createIndex({ inboundLegId: 1 }, uniqueString("inboundLegId"));
 await db.collection("recordings").createIndex({ telnyxRecordingId: 1 }, { unique: true });
 await db.collection("recordings").createIndex({ startedAt: -1 });
-await db.collection("recordings").createIndex({ callId: 1 });
+await db.collection("recordings").createIndex({ callId: 1 }, { unique: true });
 await db.collection("messages").createIndex({ telnyxId: 1 }, uniqueString("telnyxId"));
 await db.collection("messages").createIndex({ agentId: 1, createdAt: -1 });
 await db.collection("messages").createIndex({ createdAt: -1 });
 await db.collection("activity").createIndex({ createdAt: -1 });
+await db.collection("pushSubscriptions").createIndex({ endpoint: 1 }, { unique: true });
+await db.collection("pushSubscriptions").createIndex({ userId: 1 });
 await db.collection("webhookEvents").createIndex({ processed: 1, receivedAt: -1 });
 
 if (ADMIN_EMAIL && ADMIN_PASSWORD) {

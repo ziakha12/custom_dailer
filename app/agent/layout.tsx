@@ -9,7 +9,7 @@ export default async function AgentLayout({ children }: { children: React.ReactN
   const numbers = await numbersOf(user.id);
   return (
     <>
-      <Nav name={user.name} links={[["/agent", "Dialpad"], ["/agent/messages", "Messages"]]} />
+      <Nav name={user.name} links={[["/agent", "Calls"], ["/agent/messages", "Messages"]]} />
       <main className="mx-auto grid max-w-7xl items-start gap-4 p-4 md:grid-cols-[360px_1fr]">
         <Softphone numbers={numbers} />
         <div className="min-w-0">{children}</div>

@@ -1,7 +1,10 @@
 import Link from "next/link";
-import { FilterBar, Table, Title, card } from "@/components/ui";
+import { ArrowInIcon, ArrowOutIcon, CheckCircleIcon, ClockIcon, PhoneIcon } from "@/components/Icons";
+import { BarChart, Donut, Kpi, Leaderboard, Mini, Panel } from "@/components/dashboard";
+import { Badge, FilterBar, SectionTitle, Table, Title } from "@/components/ui";
 import { requireRole } from "@/lib/auth";
-import { agentList, calls, messages } from "@/lib/db";
+import { agentList, calls, messages, users } from "@/lib/db";
+import { isOnline } from "@/lib/presence";
 import { pageLink, parseFilters, type SP } from "@/lib/filters";
 import { match } from "@/lib/query";
 import { fmtDuration, TZ } from "@/lib/format";
@@ -33,7 +36,7 @@ export default async function Stats({ searchParams }: { searchParams: Promise<SP
   const f = parseFilters(await searchParams);
   const filter = match(f, "startedAt");
   const format = f.group === "day" ? "%Y-%m-%d" : "%Y-%m";
-  const [agents, totals, byAgent, byPeriod, smsRows] = await Promise.all([
+  const [agents, totals, byAgent, byPeriod, smsRows, recent, live] = await Promise.all([
     agentList(),
     group(filter, null),
     group(filter, "$agentId"),
@@ -42,6 +45,8 @@ export default async function Stats({ searchParams }: { searchParams: Promise<SP
       { $match: match(f, "createdAt") },
       { $group: { _id: { agent: "$agentId", direction: "$direction" }, n: { $sum: 1 } } },
     ]).toArray(),
+    calls().find(filter).sort({ startedAt: -1 }).limit(8).toArray(),
+    users().find({ role: "agent", active: true }, { projection: { name: 1, presence: 1 } }).sort({ name: 1 }).toArray(),
   ]);
   const total = totals[0] ?? ZERO;
   const periods = byPeriod.map((p) => ({ ...p, period: String(p._id) })).sort((a, b) => b.period.localeCompare(a.period));
@@ -59,43 +64,104 @@ export default async function Stats({ searchParams }: { searchParams: Promise<SP
     .map((id) => ({ ...(calledBy.get(id) ?? ZERO), agentId: id, name: names.get(id) ?? "Unassigned" }))
     .sort((a, b) => b.talk - a.talk);
   const peak = Math.max(1, ...periods.map((p) => p.total));
-  const tiles: [string, string | number][] = [
-    ["Total calls", total.total], ["Outbound", total.outbound], ["Inbound", total.inbound],
-    ["Answered", total.answered], ["Unanswered", total.unanswered], ["Missed (inbound)", total.missed],
-    ["Answer rate", rate(total.answered, total.answered + total.unanswered)],
-    ["Total talk time", fmtDuration(total.talk)], ["Average duration", fmtDuration(total.average ?? 0)],
-    ["SMS sent", sms.sent], ["SMS received", sms.received],
-  ];
+  const bars = [...periods].reverse().slice(-40).map((p) => ({ label: p.period, a: p.outbound, b: p.inbound }));
+  const noAnswer = Math.max(0, total.unanswered - total.missed);
+  const answerRate = rate(total.answered, total.answered + total.unanswered);
+  const onlineNow = live.filter(isOnline).length;
+  const icon = "h-5 w-5";
   return (
     <>
-      <Title note={`Days and months are based on ${TZ}`}>Stats</Title>
+      <Title note={`Days and months are based on ${TZ}`}>Dashboard</Title>
       <FilterBar f={f} agents={agents} show={["direction", "group"]} />
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-        {tiles.map(([label, value]) => (
-          <div key={label} className={card}>
-            <p className="text-xs text-slate-500">{label}</p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
-          </div>
-        ))}
-      </div>
-      {f.direction && <p className="mb-3 text-xs text-slate-500">The direction filter also applies to SMS.</p>}
 
-      <h2 className="mb-2 font-semibold">Stats per agent</h2>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Kpi label="Total calls" value={total.total} icon={<PhoneIcon className={icon} />}
+          hint={`${total.outbound} outbound · ${total.inbound} inbound`} />
+        <Kpi label="Answer rate" value={answerRate} tone="teal" icon={<CheckCircleIcon className={icon} />}
+          hint={`${total.answered} answered · ${total.unanswered} not answered`} />
+        <Kpi label="Total talk time" value={fmtDuration(total.talk)} tone="amber" icon={<ClockIcon className={icon} />}
+          hint={`Average ${fmtDuration(total.average ?? 0)} per answered call`} />
+        <Kpi label="Missed calls" value={total.missed} tone="rose" icon={<ArrowInIcon className={icon} />}
+          hint={`${sms.sent} SMS sent · ${sms.received} received`} />
+      </div>
+      {f.direction && <p className="mt-3 text-xs text-muted">The direction filter also applies to SMS.</p>}
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <Panel title="Calls over time" note={f.group === "day" ? "Per day" : "Per month"} className="xl:col-span-2">
+          <BarChart data={bars} aName="Outbound" bName="Inbound" />
+        </Panel>
+        <Panel title="Call outcomes">
+          <Donut caption="answered" center={answerRate} slices={[
+            { label: "Answered", value: total.answered, color: "stroke-chart-1", dot: "bg-chart-1" },
+            { label: "Missed (inbound)", value: total.missed, color: "stroke-chart-3", dot: "bg-chart-3" },
+            { label: "No answer (outbound)", value: noAnswer, color: "stroke-chart-4", dot: "bg-chart-4" },
+          ]} />
+        </Panel>
+      </div>
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <Panel title="Top agents" note="By calls in this period">
+          <Leaderboard rows={perAgent.filter((a) => a.agentId).slice(0, 6).map((a) => ({
+            name: a.name, calls: a.total, sub: `${fmtDuration(a.talk)} talk`,
+          }))} />
+        </Panel>
+        <Panel title="Agents now" note={`${onlineNow} of ${live.length} online`}>
+          <ul className="flex flex-col gap-3">
+            {live.map((a) => (
+              <li key={String(a._id)} className="flex items-center gap-3 text-sm">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent-text">{a.name.slice(0, 1).toUpperCase()}</span>
+                <span className="font-medium">{a.name}</span>
+                <span className="ml-auto"><Badge value={isOnline(a) ? "online" : "offline"} /></span>
+              </li>
+            ))}
+            {!live.length && <li className="py-6 text-center text-sm text-faint">No active agents</li>}
+          </ul>
+        </Panel>
+        <Panel title="Recent calls" note="Latest in this period">
+          <ul className="flex flex-col gap-3">
+            {recent.map((c) => {
+              const out = c.direction === "outbound";
+              return (
+                <li key={c._id} className="flex items-center gap-3 text-sm">
+                  <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${c.status === "missed" ? "bg-bad text-bad-fg" : "bg-surface-2 text-muted"}`}>
+                    {out ? <ArrowOutIcon className="h-4 w-4" /> : <ArrowInIcon className="h-4 w-4" />}
+                  </span>
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <p className="truncate font-medium">{out ? c.toNumber : c.fromNumber}</p>
+                    <p className="truncate text-xs text-muted">{names.get(String(c.agentId)) ?? "Unassigned"} · {fmtDuration(c.durationSeconds)}</p>
+                  </div>
+                  <Badge value={c.status} />
+                </li>
+              );
+            })}
+            {!recent.length && <li className="py-6 text-center text-sm text-faint">No calls yet</li>}
+          </ul>
+        </Panel>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Mini label="Outbound calls" value={total.outbound} />
+        <Mini label="Inbound calls" value={total.inbound} />
+        <Mini label="SMS sent" value={sms.sent} />
+        <Mini label="SMS received" value={sms.received} />
+      </div>
+
+      <SectionTitle note="Full numbers for every agent">Stats per agent</SectionTitle>
       <Table
         head={["Agent", "Calls", "Out", "In", "Answered", "No answer", "Missed", "Answer rate", "Talk time", "Average", "SMS", "Logs"]}
         rows={perAgent.map((a) => [
-          a.name, a.total, a.outbound, a.inbound, a.answered, a.unanswered, a.missed,
+          <span key="n" className="font-medium">{a.name}</span>, a.total, a.outbound, a.inbound, a.answered, a.unanswered, a.missed,
           rate(a.answered, a.answered + a.unanswered), fmtDuration(a.talk), fmtDuration(a.average ?? 0), smsBy.get(a.agentId) ?? 0,
-          a.agentId ? <Link key="l" className="text-indigo-600 underline" href={`/admin/logs${pageLink({ ...f, agent: a.agentId }, 1)}`}>View</Link> : "",
+          a.agentId ? <Link key="l" className="font-medium text-accent-text hover:underline" href={`/admin/logs${pageLink({ ...f, agent: a.agentId }, 1)}`}>View</Link> : "",
         ])}
       />
 
-      <h2 className="mb-2 mt-6 font-semibold">{f.group === "day" ? "By day" : "By month"}</h2>
+      <SectionTitle>{f.group === "day" ? "By day" : "By month"}</SectionTitle>
       <Table
         head={[f.group === "day" ? "Day" : "Month", "Calls", "", "Out", "In", "Answered", "Talk time"]}
         rows={periods.map((p) => [
           p.period, p.total,
-          <div key="b" className="h-2 w-40 rounded bg-slate-100"><div className="h-2 rounded bg-indigo-500" style={{ width: `${(p.total / peak) * 100}%` }} /></div>,
+          <div key="b" className="h-2 w-40 overflow-hidden rounded-full bg-surface-2"><div className="h-2 rounded-full bg-chart-1" style={{ width: `${(p.total / peak) * 100}%` }} /></div>,
           p.outbound, p.inbound, p.answered, fmtDuration(p.talk),
         ])}
       />

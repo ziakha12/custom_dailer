@@ -34,6 +34,13 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
   const path = usePathname();
   const press = useLongPress();
   const audio = useRef<AudioContext | null>(null);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const busy = useRef(false);        // a connection attempt is in progress
+  const blocked = useRef(false);     // microphone problem: only a manual retry helps
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [notif, setNotif] = useState<"unsupported" | "default" | "granted" | "denied">("granted");
+  const [notifNote, setNotifNote] = useState("");
 
   const heartbeat = (presence: string) => api("/api/agent/status", "POST", { presence }).catch(() => {});
 
@@ -53,11 +60,11 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
   }, []);
 
   async function connect() {
+    if (busy.current) return;
+    busy.current = true; blocked.current = false;
     setError(""); setStatus("connecting");
-    // must happen directly inside the click, or the browser keeps the ringtone muted
     audio.current ??= new AudioContext();
     audio.current.resume().catch(() => {});
-    if (typeof Notification !== "undefined" && Notification.permission === "default") Notification.requestPermission();
     try {
       // ask for microphone permission up front
       (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
@@ -67,7 +74,13 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
       c.remoteElement = "remote-audio";
       c.on("telnyx.ready", () => { setStatus("online"); setError(""); heartbeat("online"); });
       c.on("telnyx.error", (e: any) => setError(e?.error?.message || e?.message || "Telnyx error"));
-      c.on("telnyx.socket.close", () => { if (client.current === c) { setStatus("connecting"); heartbeat("offline"); } });
+      // The agent stays online. If the connection does not come back by itself, connect again.
+      c.on("telnyx.socket.close", () => {
+        if (client.current !== c) return;
+        setStatus("connecting");
+        if (retry.current) clearTimeout(retry.current);
+        retry.current = setTimeout(revive, 8000);
+      });
       c.on("telnyx.notification", (n: any) => {
         if (n.type === "userMediaError") return setError("Microphone not found or permission denied");
         if (n.type !== "callUpdate" || !n.call) return;
@@ -92,24 +105,79 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
       client.current = c;
       c.connect();
     } catch (e: any) {
-      setError(e.name === "NotAllowedError" ? "Please allow microphone access" : e.message);
+      const mic = ["NotAllowedError", "NotFoundError", "NotReadableError"].includes(e.name) || /getUserMedia/.test(e.message);
+      blocked.current = mic;
+      setError(e.name === "NotAllowedError" ? "Please allow microphone access" : mic ? "Microphone not available. Use HTTPS and check the browser's microphone permission." : e.message);
       setStatus("offline");
+      if (!mic) retry.current = setTimeout(revive, 10_000);
+    } finally {
+      busy.current = false;
     }
   }
 
-    // go online automatically when the agent opens the app
-    const started = useRef(false);
-    useEffect(() => {
-      if (started.current) return;
-      started.current = true;
-      connect();
-      // browsers keep sound muted until the first tap or click, so unlock it then
-      const unlock = () => audio.current?.resume().catch(() => {});
-      window.addEventListener("pointerdown", unlock, { once: true });
-      return () => window.removeEventListener("pointerdown", unlock);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+  /** Connect again when the connection was lost (tab switch, sleep, network change) */
+  function revive() {
+    if (blocked.current || busy.current || call.current || statusRef.current === "online") return;
+    try { client.current?.disconnect(); } catch { /* already closed */ }
+    client.current = null;
+    connect();
+  }
 
+  function b64(key: string) {
+    const raw = atob((key + "=".repeat((4 - (key.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+  }
+
+  /** Register this browser for call and message alerts that work outside the dialer tab */
+  async function subscribePush() {
+    try {
+      const { publicKey } = await api("/api/agent/push");
+      if (!publicKey) return setNotifNote("Alerts outside this tab are not set up yet. Ask your admin.");
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(publicKey) }));
+      await api("/api/agent/push", "POST", sub.toJSON());
+      setNotifNote("");
+    } catch (e: any) {
+      setNotifNote(`Could not turn on alerts: ${e.message}`);
+    }
+  }
+
+  async function enableNotifications() {
+    const perm = await Notification.requestPermission();
+    setNotif(perm);
+    if (perm === "granted") subscribePush();
+  }
+
+  // go online automatically when the agent opens the app
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    connect();
+    // browsers keep sound muted until the first tap or click, so unlock it then
+    const unlock = () => audio.current?.resume().catch(() => {});
+    window.addEventListener("pointerdown", unlock, { once: true });
+    // coming back to the tab, or the network returning, must never leave the agent offline
+    const check = () => { if (document.visibilityState === "visible") revive(); };
+    window.addEventListener("online", revive);
+    document.addEventListener("visibilitychange", check);
+    const watchdog = setInterval(revive, 15_000);
+    // alerts outside the tab
+    if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) setNotif("unsupported");
+    else {
+      setNotif(Notification.permission);
+      if (Notification.permission === "granted") subscribePush();
+    }
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("online", revive);
+      document.removeEventListener("visibilitychange", check);
+      clearInterval(watchdog);
+      if (retry.current) clearTimeout(retry.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (status !== "online") return;
@@ -151,7 +219,7 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
   useEffect(() => {
     if (!incoming || !peer || typeof Notification === "undefined" || Notification.permission !== "granted") return;
     try {
-      const note = new Notification("Incoming call", { body: peer, requireInteraction: true });
+      const note = new Notification("Incoming call", { body: peer, requireInteraction: true, tag: "call" });
       note.onclick = () => { window.focus(); note.close(); };
       return () => note.close();
     } catch { /* some mobile browsers do not allow this */ }
@@ -159,21 +227,27 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
 
   useEffect(() => {
     const fill = (e: Event) => setTo((e as CustomEvent<string>).detail);
-    const leave = () => navigator.sendBeacon("/api/agent/status", new Blob([JSON.stringify({ presence: "offline" })], { type: "application/json" }));
+    // "Call" button in the recent calls list: dial that number straight away
+    const direct = (e: Event) => dialRef.current((e as CustomEvent<string>).detail);
     window.addEventListener("dial-number", fill);
-    window.addEventListener("pagehide", leave);
+    window.addEventListener("call-number", direct);
     return () => {
       window.removeEventListener("dial-number", fill);
-      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("call-number", direct);
       disconnect();
     };
   }, [disconnect]);
 
-  async function dial() {
+  async function dial(number?: string) {
     if (dialing || call.current) return;
+    if (number !== undefined) {
+      if (statusRef.current !== "online") return setError("Not connected yet. Wait a moment, or press Reconnect.");
+      if (!from) return setError("No number is assigned to you, so you cannot call.");
+      setTo(number);
+    }
     setError(""); setDialing(true);
     try {
-      const row = await api("/api/agent/calls", "POST", { from, to });
+      const row = await api("/api/agent/calls", "POST", { from, to: number ?? to });
       callRow.current = row.id;
       setPeer(row.to);
       try {
@@ -202,11 +276,13 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
     } else setTo((v) => v + k);
   }
 
+  const dialRef = useRef(dial);
+  dialRef.current = dial;
   const erase = () => setTo((v) => v.slice(0, -1));
   const inCall = state === "active" || state === "held";
   const clock = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const round = `${touch} flex h-[72px] w-[72px] items-center justify-center rounded-full text-white shadow-md transition active:scale-90 disabled:opacity-40 disabled:active:scale-100`;
-  const toggle = (on: boolean) => `${touch} flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full text-[10px] font-medium transition active:scale-90 ${on ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700"}`;
+  const toggle = (on: boolean) => `${touch} flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full text-[10px] font-medium transition active:scale-90 ${on ? "bg-accent text-white" : "bg-surface-2 text-fg"}`;
 
   // on mobile, hide the dialpad on other pages (always visible during a call)
   const hidden = path !== "/agent" && !state ? "hidden md:flex" : "flex";
@@ -216,29 +292,33 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
       <audio id="remote-audio" autoPlay />
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-2 text-sm font-medium capitalize">
-          <span className={`h-2.5 w-2.5 rounded-full ${status === "online" ? "bg-green-500" : status === "connecting" ? "bg-amber-400" : "bg-slate-300"}`} />
+          <span className={`h-2.5 w-2.5 rounded-full ${status === "online" ? "bg-green-500" : status === "connecting" ? "bg-amber-400" : "bg-faint"}`} />
           {status}
         </span>
-
         {status === "offline" && <button onClick={connect} className={button}>Reconnect</button>}
-        {/* {status === "offline"
-          ? <button onClick={connect} className={button}>Go online</button>
-          : <button onClick={disconnect} disabled={!!state} className={ghost}>Offline</button>} */}
       </div>
-      {error && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-700">{error}</p>}
+      {error && <p className="rounded-lg bg-bad p-2 text-sm text-bad-fg">{error}</p>}
+      {notif === "default" && (
+        <div className="rounded-lg bg-warn p-2 text-sm text-warn-fg">
+          Turn on notifications to be alerted for calls and messages, even when this tab is in the background.
+          <button onClick={enableNotifications} className={`${button} mt-2 w-full`}>Enable notifications</button>
+        </div>
+      )}
+      {notif === "denied" && <p className="rounded-lg bg-warn p-2 text-sm text-warn-fg">Notifications are blocked. Click the lock icon in the address bar and allow them, then reload.</p>}
+      {notifNote && <p className="rounded-lg bg-warn p-2 text-sm text-warn-fg">{notifNote}</p>}
 
       {state ? (
         <div className="py-3 text-center">
           <p className="break-all text-2xl font-semibold">{peer}</p>
-          <p className="mt-1 tabular-nums text-slate-500">
+          <p className="mt-1 tabular-nums text-muted">
             {incoming ? "Incoming call..." : inCall ? (held ? `On hold · ${clock}` : clock) : "Calling..."}
           </p>
-          <p className="mt-1 h-5 break-all font-mono text-sm text-slate-600">{sent}</p>
-          <p className="text-xs text-slate-400">Calls are recorded</p>
+          <p className="mt-1 h-5 break-all font-mono text-sm text-muted">{sent}</p>
+          <p className="text-xs text-faint">Calls are recorded</p>
         </div>
       ) : (
         <>
-          <label className="flex items-center justify-center gap-2 text-xs text-slate-500">Caller ID
+          <label className="flex items-center justify-center gap-2 text-xs text-muted">Caller ID
             <select value={from} onChange={(e) => setFrom(e.target.value)} className={`${input} rounded-full py-1.5`}>
               {numbers.map((n) => <option key={n}>{n}</option>)}
               {!numbers.length && <option value="">No number assigned</option>}
@@ -249,7 +329,7 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
             value={to} inputMode="none" aria-label="Number" placeholder="Enter a number"
             onChange={(e) => setTo(e.target.value.replace(/[^\d+*#]/g, ""))}
             onKeyDown={(e) => e.key === "Enter" && status === "online" && to && dial()}
-            className={`h-12 w-full min-w-0 bg-transparent text-center font-light tracking-wide placeholder:text-base placeholder:text-slate-400 focus:outline-none ${to.length > 14 ? "text-2xl" : "text-3xl"}`}
+            className={`h-12 w-full min-w-0 bg-transparent text-center font-light tracking-wide placeholder:text-base placeholder:text-faint focus:outline-none ${to.length > 14 ? "text-2xl" : "text-3xl"}`}
           />
         </>
       )}
@@ -295,11 +375,11 @@ export default function Softphone({ numbers }: { numbers: string[] }) {
       ) : (
         <div className="grid grid-cols-3 items-center justify-items-center">
           <span />
-          <button aria-label="Call" onClick={dial} disabled={status !== "online" || !to || !from || dialing} className={`${round} bg-green-600`}>
+          <button aria-label="Call" onClick={() => dial()} disabled={status !== "online" || !to || !from || dialing} className={`${round} bg-green-600`}>
             <PhoneIcon className="h-8 w-8" />
           </button>
           {to ? (
-            <button aria-label="Delete" {...press(erase, () => setTo(""))} className={`${touch} flex h-14 w-14 items-center justify-center rounded-full text-slate-500 active:scale-90 active:bg-slate-100`}>
+            <button aria-label="Delete" {...press(erase, () => setTo(""))} className={`${touch} flex h-14 w-14 items-center justify-center rounded-full text-muted active:scale-90 active:bg-surface-2`}>
               <BackspaceIcon className="h-7 w-7" />
             </button>
           ) : <span />}

@@ -2,6 +2,7 @@ import Flash from "@/components/Flash";
 import { Badge, Table, Title, button, card, ghost, input } from "@/components/ui";
 import { requireRole } from "@/lib/auth";
 import { numbers, users } from "@/lib/db";
+import { isOnline } from "@/lib/presence";
 import type { SP } from "@/lib/filters";
 import { createAgent, resetPassword, toggleAgent } from "../actions";
 
@@ -11,10 +12,9 @@ export default async function Agents({ searchParams }: { searchParams: Promise<S
     users().find({ role: "agent" }).sort({ active: -1, name: 1 }).toArray(),
     numbers().find({ agentId: { $ne: null } }).sort({ number: 1 }).toArray(),
   ]);
-  const now = Date.now();
   const agents = list.map((a) => ({
     id: String(a._id), name: a.name, email: a.email, active: a.active,
-    presence: a.presence === "online" && a.lastSeenAt && now - a.lastSeenAt.getTime() < 90_000 ? "online" : "offline",
+    presence: isOnline(a) ? "online" : "offline",
     numbers: assigned.filter((n) => String(n.agentId) === String(a._id)).map((n) => n.number).join(", "),
   }));
   return (
